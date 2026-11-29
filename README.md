@@ -29,34 +29,6 @@ Bifrost is the central AI traffic gateway for this workspace. It sits at the fro
 
 This repository ships no application code. It contains only the Kubernetes manifest that runs the `maximhq/bifrost` gateway image plus generated runtime data. See [`AGENTS.md`](./AGENTS.md) for the agent/operator constraints that apply to this workspace.
 
-<!-- AUTO-GENERATED -->
-## Current deployment and dashboard setup
-
-The deployment now uses `maximhq/bifrost:v2.5.1` and reads `BIFROST_SETUP_TOKEN` from the `BIFROST_SETUP_TOKEN` key of the Kubernetes Secret `bifrost-secret`. This supersedes the older image and secret information in the Configuration section below.
-
-Before applying the deployment, create `bifrost-secret` in the target namespace. If you have the gitignored `k8s/bifrost-secret.yaml` for this environment, apply it first:
-
-```bash
-kubectl apply -f k8s/bifrost-secret.yaml
-kubectl apply -f k8s/bifrost-deployment.yaml
-kubectl rollout status deployment/bifrost --timeout=90s
-```
-
-On a new installation without that file, create the Secret with a randomly generated token:
-
-```bash
-kubectl create secret generic bifrost-secret \
-  --from-literal=BIFROST_SETUP_TOKEN="$(openssl rand -hex 32)"
-```
-
-When dashboard authentication is not configured, the management API is locked until you enter the setup token. Open [bifrost.localhost/login](http://bifrost.localhost/login), enter the decoded token, and create an admin account. On macOS, copy the token from the current namespace to the clipboard with:
-
-```bash
-kubectl get secret bifrost-secret -o jsonpath='{.data.BIFROST_SETUP_TOKEN}' | base64 --decode | pbcopy
-```
-
-Values in a Secret manifest's `data` field are Base64-encoded; paste the decoded token into the dashboard. Keep the Secret manifest private and out of version control.
-
 ## Features
 
 | Feature | Description |
@@ -84,6 +56,23 @@ The pod mounts `/app/data` from the node path `/mnt/workspaces/bifrost/data`. Ne
 mkdir -p /mnt/workspaces/bifrost/data/logs
 ```
 
+### Create the setup-token Secret
+
+Bifrost v2.3.2 and later require `BIFROST_SETUP_TOKEN` for the management API while dashboard authentication is not configured. Create the Secret before applying the deployment:
+
+```bash
+kubectl create secret generic bifrost-secret \
+  --from-literal=BIFROST_SETUP_TOKEN="$(openssl rand -hex 32)"
+```
+
+If you maintain a local `k8s/bifrost-secret.yaml` (gitignored), apply it instead:
+
+```bash
+kubectl apply -f k8s/bifrost-secret.yaml
+```
+
+Keep the Secret manifest private and out of version control. Values in a Secret manifest's `data` field are Base64-encoded.
+
 ### Apply the manifest
 
 This creates the Deployment, Service, and Ingress in the current kubectl namespace (default):
@@ -100,11 +89,25 @@ kubectl rollout status deployment/bifrost --timeout=90s
 
 ### Verify the gateway answers
 
-No backend is needed for this — it only confirms Bifrost responds:
+No backend is needed for this — `/health` is a public endpoint:
+
+```bash
+curl -fsS http://bifrost.localhost/health
+```
+
+You can also verify the in-cluster gateway from an ephemeral pod:
 
 ```bash
 kubectl run -i --rm debug-bifrost --image=curlimages/curl --restart=Never -- \
-  sh -c 'curl -fsS http://bifrost.default.svc.cluster.local:8080/v1/models'
+  sh -c 'curl -fsS http://bifrost.default.svc.cluster.local:8080/health'
+```
+
+### Complete dashboard setup
+
+Until dashboard authentication is configured, the management API is locked until you enter the setup token. Open [bifrost.localhost/login](http://bifrost.localhost/login), enter the decoded token, and create an admin account. On macOS, copy the token from the current namespace with:
+
+```bash
+kubectl get secret bifrost-secret -o jsonpath='{.data.BIFROST_SETUP_TOKEN}' | base64 --decode | pbcopy
 ```
 
 ## Usage
@@ -193,17 +196,19 @@ Runtime values are defined in `k8s/bifrost-deployment.yaml`, the single source o
 
 | Setting | Value |
 |---|---|
-| Image | `maximhq/bifrost:v2.5.1` |
+| Image | `maximhq/bifrost:v2.7.0` |
 | Container port | `http` on `8080` |
 | Service | ClusterIP, `port: 8080`, `targetPort: 8080` |
 | Replicas | 1 |
+| Deployment strategy | `Recreate` (brief downtime; avoids SQLite overlap) |
 | Resource requests | `200m` CPU / `256Mi` memory |
 | Resource limits | `2` CPU / `512Mi` memory |
 | Data mount | `volumeMounts: /app/data` → `hostPath: /mnt/workspaces/bifrost/data` |
-| Ingress host | `bifrost.localhost` (nginx, `proxy-body-size: 50m`, 600s read, 60s send, 5s connect timeouts) |
-| Environment | `TZ: Asia/Hong_Kong` (container timezone) |
+| Ingress host | `bifrost.localhost` (nginx, `proxy-body-size: 50m`, 3700s read, 60s send, 5s connect timeouts) |
+| Environment | `TZ: Asia/Hong_Kong`; `BIFROST_SETUP_TOKEN` from Secret `bifrost-secret` |
+| Probes | Startup (5s period, 24 failures) and readiness (10s period, 3s timeout, 3 failures) on `/health` |
 
-No secrets are configured yet. Backend URLs and credentials will be added under `containers[].env` or a referenced Secret (see `k8s/*-secret.yaml`, gitignored) before exposing protected routes.
+The required `bifrost-secret` Secret supplies `BIFROST_SETUP_TOKEN`; see the Quick Start. Backend URLs and credentials will be added under `containers[].env` or a referenced Secret (see `k8s/*-secret.yaml`, gitignored) before exposing protected routes.
 
 ## API
 
@@ -211,8 +216,10 @@ Endpoints follow the OpenAI API schema:
 
 | Method | Path | Description | Auth |
 |---|---|---|---|
-| GET | `/v1/models` | List available models | None configured |
-| POST | `/v1/chat/completions` | Send a chat completion request | None configured |
+| GET | `/v1/models` | List available models | Inference routes; see [Bifrost](https://docs.getbifrost.ai/) for current gateway auth behavior |
+| POST | `/v1/chat/completions` | Send a chat completion request | Inference routes; see [Bifrost](https://docs.getbifrost.ai/) for current gateway auth behavior |
+
+The `/health` endpoint is public. The management API (`/api/*`) requires the setup token while dashboard authentication is not configured; after an admin account exists, dashboard authentication applies.
 
 ## Project Structure
 
@@ -226,6 +233,8 @@ bifrost/
 │   └── logs/                   # must stay writable for gateway log output
 └── k8s/                        # Kubernetes manifests
     └── bifrost-deployment.yaml # Deployment, Service, Ingress
+
+    # Optional local Secret manifest: k8s/bifrost-secret.yaml (gitignored, never commit)
 ```
 
 ## Tech Stack
@@ -243,15 +252,16 @@ bifrost/
 
 ## Deployment
 
-Apply or update all resources in one step:
+Create the required setup-token Secret first (see Quick Start), then apply the deployment:
 
 ```bash
 kubectl apply -f k8s/bifrost-deployment.yaml
 ```
 
-Verify the Service mapping:
+Verify the health endpoint and Service mapping:
 
 ```bash
+curl -fsS http://bifrost.localhost/health
 kubectl get svc bifrost          # ClusterIP, port 8080 -> targetPort 8080
 ```
 
