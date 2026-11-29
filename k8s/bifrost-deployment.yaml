@@ -30,7 +30,7 @@ spec:
     spec:
       containers:
         - name: bifrost
-          image: maximhq/bifrost:v2.5.1
+          image: maximhq/bifrost:v2.7.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
