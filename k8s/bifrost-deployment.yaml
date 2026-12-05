@@ -58,10 +58,10 @@ spec:
                   key: BIFROST_SETUP_TOKEN
           resources:
             requests:
-              cpu: "200m"
+              cpu: "50m"
               memory: "256Mi"
             limits:
-              cpu: "2"
+              cpu: "500m"
               memory: "512Mi"
           volumeMounts:
             - name: bifrost-data
